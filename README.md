@@ -4,7 +4,8 @@ Herramienta de **solo lectura** para revisar el PC de un jugador antes de una pa
 
 - **No borra, mueve, instala ni cambia nada.** Solo lee.
 - **No envia datos a ningun lado.** El reporte se guarda en el Escritorio del jugador y el lo entrega al organizador.
-- **Codigo abierto:** todo lo que hace esta en [`dbd-torneo-auditoria.ps1`](dbd-torneo-auditoria.ps1).
+- **Codigo abierto (licencia MIT):** el `.exe` es un programa C# nativo ([`src/`](src)) y [`dbd-torneo-auditoria.ps1`](dbd-torneo-auditoria.ps1) es el mismo analisis en forma de script. Los dos dan los mismos hallazgos.
+- **Compilado por GitHub:** cada `.exe` de [Releases](../../releases/latest) lo compila GitHub Actions a partir de este codigo ([workflow](.github/workflows/build.yml)).
 
 ## Uso para jugadores
 
@@ -17,7 +18,7 @@ Herramienta de **solo lectura** para revisar el PC de un jugador antes de una pa
 3. Haz doble clic y acepta el aviso de Administrador (UAC).
 4. Al terminar, muestra en pantalla el **SHA-256 del reporte** y envia el archivo `DBD_Auditoria_<NOMBRE-DEL-PC>_<fecha>.txt` que queda en tu Escritorio.
 
-> **Aviso de Windows:** el `.exe` no tiene firma digital, asi que Windows puede mostrar *"Windows protegio su PC"*. Pulsa **Mas informacion -> Ejecutar de todas formas**. Si prefieres no ejecutar un `.exe`, usa el script directamente (abajo).
+> **Aviso de Windows:** el `.exe` todavia no tiene firma digital (ver [FIRMA.md](FIRMA.md)), asi que Windows puede mostrar *"Windows protegio su PC"*. Pulsa **Mas informacion -> Ejecutar de todas formas**. Si un antivirus lo bloquea, verifica el SHA-256 contra la Release y avisa al organizador. Si prefieres no ejecutar un `.exe`, usa el script directamente (abajo).
 
 ### Sin el .exe (script)
 
@@ -73,10 +74,14 @@ Un veredicto **VERDE no prueba inocencia**. La decision debe combinar el reporte
 
 ## Compilar el .exe
 
-Requiere Windows 10/11 (usa `csc.exe` de .NET Framework 4, incluido en Windows; no instala nada):
+El `.exe` oficial lo compila GitHub Actions al subir una etiqueta `vX.Y.Z`, que tambien publica la Release con su SHA-256. Para compilarlo en tu PC (Windows 10/11; usa `csc.exe` de .NET Framework 4, incluido en Windows; no instala nada):
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\build-exe.ps1
 ```
 
-Genera `dist\DBD-Auditoria.exe` con el script embebido y un manifiesto que pide Administrador. El script se ejecuta en memoria con Windows PowerShell 5.1, sin copiarse al disco. Cada compilacion produce un SHA-256 distinto: publica el nuevo junto al `.exe`.
+Genera `dist\DBD-Auditoria.exe`: un programa .NET nativo con un manifiesto que pide Administrador. No abre PowerShell ni ejecuta scripts. La version sale de `$ScriptVersion` en el `.ps1`. Si cambias una revision, cambiala en `src/` y en el `.ps1` para que sigan dando lo mismo.
+
+## Licencia
+
+[MIT](LICENSE).

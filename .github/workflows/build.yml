@@ -1,0 +1,96 @@
+# Compila DBD-Auditoria.exe en un runner de GitHub a partir del codigo publico.
+# - En cada push / pull request: compila y deja el .exe como artefacto del workflow.
+# - Al subir una etiqueta vX.Y.Z: ademas publica la Release con el .exe y su SHA-256.
+# - Firma con SignPath: se activa sola cuando existan la variable SIGNPATH_ORGANIZATION_ID
+#   y el secreto SIGNPATH_API_TOKEN (ver FIRMA.md). Mientras tanto se publica sin firmar.
+name: Compilar
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    outputs:
+      signed: ${{ steps.sign.outcome == 'success' }}
+    steps:
+      - name: Descargar el codigo
+        uses: actions/checkout@v4
+
+      - name: Compilar DBD-Auditoria.exe
+        shell: powershell
+        run: ./build-exe.ps1
+
+      - name: Subir el .exe sin firmar
+        id: upload-unsigned
+        uses: actions/upload-artifact@v4
+        with:
+          name: DBD-Auditoria-sin-firmar
+          path: dist/DBD-Auditoria.exe
+          if-no-files-found: error
+
+      - name: Firmar con SignPath
+        id: sign
+        if: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' && startsWith(github.ref, 'refs/tags/v') }}
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: '${{ secrets.SIGNPATH_API_TOKEN }}'
+          organization-id: '${{ vars.SIGNPATH_ORGANIZATION_ID }}'
+          project-slug: '${{ vars.SIGNPATH_PROJECT_SLUG }}'
+          signing-policy-slug: '${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}'
+          github-artifact-id: '${{ steps.upload-unsigned.outputs.artifact-id }}'
+          wait-for-completion: true
+          output-artifact-directory: 'signed'
+
+      - name: Subir el .exe firmado
+        if: ${{ steps.sign.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: DBD-Auditoria-firmado
+          path: signed/DBD-Auditoria.exe
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Descargar el .exe compilado
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.build.outputs.signed == 'true' && 'DBD-Auditoria-firmado' || 'DBD-Auditoria-sin-firmar' }}
+          path: release
+
+      - name: Publicar la Release
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          SIGNED: ${{ needs.build.outputs.signed }}
+        run: |
+          $exe = 'release\DBD-Auditoria.exe'
+          $sha = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
+          Set-Content -Path 'release\SHA256SUMS.txt' -Value "$sha  DBD-Auditoria.exe" -Encoding ascii
+          $firma = if ($env:SIGNED -eq 'true') { 'Firmado digitalmente (SignPath).' } else { 'Sin firma digital todavia: Windows puede mostrar "Windows protegio su PC" -> Mas informacion -> Ejecutar de todas formas.' }
+          $notes = @(
+            "Compilado por GitHub Actions a partir del codigo de esta etiqueta ($env:TAG).",
+            '',
+            $firma,
+            '',
+            'SHA-256 de DBD-Auditoria.exe:',
+            '```',
+            $sha,
+            '```',
+            'Verificar en PowerShell: `Get-FileHash .\DBD-Auditoria.exe -Algorithm SHA256`'
+          ) -join "`n"
+          [System.IO.File]::WriteAllText((Join-Path (Get-Location) 'release\notes.md'), $notes, (New-Object System.Text.UTF8Encoding($false)))
+          gh release create $env:TAG $exe 'release\SHA256SUMS.txt' --repo $env:GITHUB_REPOSITORY --title "$env:TAG" --notes-file 'release\notes.md'
