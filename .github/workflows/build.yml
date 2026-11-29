@@ -22,7 +22,7 @@ jobs:
       signed: ${{ steps.sign.outcome == 'success' }}
     steps:
       - name: Descargar el codigo
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Compilar DBD-Auditoria.exe
         shell: powershell
@@ -30,7 +30,7 @@ jobs:
 
       - name: Subir el .exe sin firmar
         id: upload-unsigned
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: DBD-Auditoria-sin-firmar
           path: dist/DBD-Auditoria.exe
@@ -51,7 +51,7 @@ jobs:
 
       - name: Subir el .exe firmado
         if: ${{ steps.sign.outcome == 'success' }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: DBD-Auditoria-firmado
           path: signed/DBD-Auditoria.exe
@@ -65,7 +65,7 @@ jobs:
       contents: write
     steps:
       - name: Descargar el .exe compilado
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: ${{ needs.build.outputs.signed == 'true' && 'DBD-Auditoria-firmado' || 'DBD-Auditoria-sin-firmar' }}
           path: release
