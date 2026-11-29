@@ -67,7 +67,7 @@ param(
 
 $ErrorActionPreference = 'SilentlyContinue'
 $ProgressPreference = 'SilentlyContinue'
-$ScriptVersion = '2.0.0'
+$ScriptVersion = '2.0.1'
 
 $IsAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
     [Security.Principal.WindowsBuiltInRole]::Administrator
@@ -268,6 +268,26 @@ public class DosDeviceHelper {
         }
     }
     return $DevicePath
+}
+
+function Test-RemovableOrUnmountedDrive {
+    param([string]$Path)
+    if ([string]::IsNullOrWhiteSpace($Path)) { return $false }
+    if ($Path -notmatch '^(?i)"?(?:\\\?\?\\)?([A-Za-z]):\\') { return $false }
+    $letter = $matches[1].ToUpper() + ':'
+    if ($letter -eq 'C:') { return $false }
+    if (-not $script:FixedDriveSet) {
+        $script:FixedDriveSet = @{}
+        try {
+            foreach ($d in [System.IO.DriveInfo]::GetDrives()) {
+                if ($d.DriveType -eq 'Fixed') {
+                    $script:FixedDriveSet[$d.Name.TrimEnd('\').ToUpper()] = $true
+                }
+            }
+        } catch {}
+    }
+    # Si no figura como disco interno fijo, es unidad extraible (USB) o una USB que ya se desconecto
+    return (-not $script:FixedDriveSet.ContainsKey($letter))
 }
 
 # --- Clasificacion de nombres -------------------------------------------------
@@ -633,7 +653,7 @@ foreach ($p in $allProcs) {
         $periphProcs += $p
     }
 
-    if (-not $risk -and $exe -and ($exe -match '(?i)\\(Temp|Downloads|Descargas|Public|\$Recycle\.Bin)\\' -or $exe -match '(?i)^[D-Z]:\\[^\\]+\.exe$')) {
+    if (-not $risk -and $exe -and ($exe -match '(?i)\\(Temp|Downloads|Descargas|Public|\$Recycle\.Bin)\\' -or (Test-RemovableOrUnmountedDrive $exe))) {
         $tempProcs += $p
     }
 }
@@ -788,7 +808,7 @@ foreach ($ev in $ev7045) {
     if (-not $drvRisk) { $drvRisk = Get-DriverRisk $svcName }
     $nameRisk = Get-NameRisk ($svcName + ' ' + $imgPath)
     $userPath = $imgPath -match '(?i)\\(Temp|Downloads|Descargas|Public)\\|\\Users\\[^\\]+\\AppData\\'
-    $oddDrive = ($imgPath -match '(?i)^"?(\\\?\?\\)?[D-Z]:\\') -and ($imgPath -notmatch '(?i)\\(steamapps|Epic Games|XboxGames|Program Files|Program Files \(x86\)|Riot Games|Battle\.net)\\')
+    $oddDrive = Test-RemovableOrUnmountedDrive $imgPath
     $random = Test-RandomLookingName $svcName
 
     $lvl = $null
@@ -954,7 +974,7 @@ if ($bamAccessible) {
         $risk = Get-NameRisk $be.Path
         $tag = if (-not $be.Exists) { " [ARCHIVO BORRADO]" } else { "" }
         $isDrivePath = $be.Path -match '^[A-Za-z]:\\'
-        $riskPath = ($be.Path -match '(?i)\\(Downloads|Descargas|Temp|Public)\\') -or ($be.Path -match '(?i)^[D-Z]:\\' -and $be.Path -notmatch $gameDirs)
+        $riskPath = ($be.Path -match '(?i)\\(Downloads|Descargas|Temp|Public)\\') -or (Test-RemovableOrUnmountedDrive $be.Path)
         if ($risk -eq 'CHEAT') {
             $bamAlerts++
             Add-Finding -Level 'CRITICO' -Category 'BAM/DAM' -Message ("Cheat ejecutado: $($be.Time.ToString('yyyy-MM-dd HH:mm:ss')) | $($be.Path)$tag")
@@ -1125,16 +1145,26 @@ if ($usbDrives.Count -gt 0) {
 # 4F. MuiCache (ejecutables abiertos alguna vez por el usuario; no guarda fecha)
 $muiPath = "$($T.Classes)\Local Settings\Software\Microsoft\Windows\Shell\MuiCache"
 if (Test-Path $muiPath) {
-    $muiHits = @()
+    $muiMap = [ordered]@{}
     foreach ($mp3 in (Get-ItemProperty $muiPath).PSObject.Properties) {
         if ($mp3.Name -in @('PSPath', 'PSParentPath', 'PSChildName', 'PSDrive', 'PSProvider', 'LangID')) { continue }
         $risk = Get-NameRisk ($mp3.Name + ' ' + [string]$mp3.Value)
-        if ($risk) { $muiHits += [PSCustomObject]@{ Text = "$($mp3.Name) -> $($mp3.Value)"; Risk = $risk } }
+        if (-not $risk) { continue }
+        $exeKey = $mp3.Name -replace '(?i)\.(FriendlyAppName|ApplicationCompany)$', ''
+        $keyLower = $exeKey.ToLower()
+        $valStr = [string]$mp3.Value
+        if (-not $muiMap.Contains($keyLower)) {
+            $muiMap[$keyLower] = [PSCustomObject]@{ Path = $exeKey; Label = $valStr; Risk = $risk }
+        } else {
+            if ($risk -eq 'CHEAT') { $muiMap[$keyLower].Risk = 'CHEAT' }
+            if ($mp3.Name -match '(?i)\.FriendlyAppName$' -and $valStr) { $muiMap[$keyLower].Label = $valStr }
+        }
     }
-    if ($muiHits.Count -gt 0) {
-        foreach ($mh in ($muiHits | Select-Object -First 15)) {
+    if ($muiMap.Count -gt 0) {
+        foreach ($mh in ($muiMap.Values | Select-Object -First 15)) {
             $lvl = if ($mh.Risk -eq 'CHEAT') { 'CRITICO' } else { 'ADVERTENCIA' }
-            Add-Finding -Level $lvl -Category 'MuiCache' -Message ("Ejecutable abierto alguna vez (sin fecha): $($mh.Text)")
+            $lbl = if ($mh.Label) { " -> $($mh.Label)" } else { '' }
+            Add-Finding -Level $lvl -Category 'MuiCache' -Message ("Ejecutable abierto alguna vez (sin fecha): $($mh.Path)$lbl")
         }
     } else {
         Add-Finding -Level 'OK' -Category 'MuiCache' -Message "MuiCache sin rastros de cheats, proxies ni macros."
@@ -1376,6 +1406,8 @@ if ($dbdInstalls.Count -eq 0) {
         $scanDirs = @($dbdDir)
         if (Test-Path -LiteralPath $binRoot) { $scanDirs += @(Get-ChildItem -LiteralPath $binRoot -Directory | ForEach-Object { $_.FullName }) }
         $binIssues = 0
+        $reshadeHits = New-Object System.Collections.Generic.List[object]
+        $reshadeAddonFlag = $false
         foreach ($bd in $scanDirs) {
             foreach ($bf in (Get-ChildItem -LiteralPath $bd -Force)) {
                 $isFile = -not $bf.PSIsContainer
@@ -1384,12 +1416,32 @@ if ($dbdInstalls.Count -eq 0) {
                     if ($sig -match '^Valida \(Microsoft') {
                         Add-Line ("    [i] $($bf.Name) en $bd firmado por Microsoft (redistribuible legitimo)") -Color DarkGray
                     } else {
-                        $binIssues++
-                        Add-Finding -Level 'CRITICO' -Category 'DBD-Binarios' -Message ("DLL proxy/inyectora junto al juego: $($bf.FullName) (Mod: $($bf.LastWriteTime.ToString('yyyy-MM-dd HH:mm')) | Firma: $sig)")
+                        $isReshadeDll = $false
+                        try {
+                            $vi = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($bf.FullName)
+                            $viBlob = "$($vi.ProductName) $($vi.FileDescription) $($vi.CompanyName) $($vi.OriginalFilename)"
+                            if ($viBlob -match '(?i)(ReShade|crosire)') { $isReshadeDll = $true }
+                        } catch {}
+                        if ($isReshadeDll) {
+                            $binIssues++
+                            $reshadeHits.Add([PSCustomObject]@{ Name = $bf.Name; FullName = $bf.FullName; LastWriteTime = $bf.LastWriteTime; Dir = $bd })
+                        } else {
+                            $binIssues++
+                            Add-Finding -Level 'CRITICO' -Category 'DBD-Binarios' -Message ("DLL proxy/inyectora desconocida junto al juego: $($bf.FullName) (Mod: $($bf.LastWriteTime.ToString('yyyy-MM-dd HH:mm')) | Firma: $sig)")
+                        }
                     }
-                } elseif ($bf.Name -match $injectNameRegex -or $bf.Name -match '(?i)^reshade-shaders$') {
+                } elseif ($bf.Name -notmatch '(?i)\.addon(32|64)?$' -and ($bf.Name -match '(?i)^reshade' -or ($isFile -and $bf.Name -match '(?i)^ReShade.*\.(ini|log|txt)$'))) {
                     $binIssues++
-                    Add-Finding -Level 'CRITICO' -Category 'DBD-Binarios' -Message ("ReShade/ASI/inyector junto al juego: $($bf.FullName) (Mod: $($bf.LastWriteTime.ToString('yyyy-MM-dd HH:mm')))")
+                    $reshadeHits.Add([PSCustomObject]@{ Name = $bf.Name; FullName = $bf.FullName; LastWriteTime = $bf.LastWriteTime; Dir = $bd })
+                    if ($isFile -and $bf.Name -ieq 'ReShade.log') {
+                        try {
+                            $head = (Get-Content -LiteralPath $bf.FullName -TotalCount 15) -join ' '
+                            if ($head -match '(?i)full add-?on support') { $reshadeAddonFlag = $true }
+                        } catch {}
+                    }
+                } elseif ($bf.Name -match $injectNameRegex) {
+                    $binIssues++
+                    Add-Finding -Level 'CRITICO' -Category 'DBD-Binarios' -Message ("ASI/add-on/inyector junto al juego: $($bf.FullName) (Mod: $($bf.LastWriteTime.ToString('yyyy-MM-dd HH:mm')))")
                 } elseif ($isFile -and $bf.Name -match '(?i)(hook|inject)') {
                     $binIssues++
                     Add-Finding -Level 'ADVERTENCIA' -Category 'DBD-Binarios' -Message ("Archivo con nombre de hook/inyeccion junto al juego: $($bf.FullName) | Firma: $(Get-FileSignatureSummary $bf.FullName)")
@@ -1397,6 +1449,16 @@ if ($dbdInstalls.Count -eq 0) {
                     $binIssues++
                     Add-Finding -Level 'ADVERTENCIA' -Category 'DBD-Binarios' -Message ("Ejecutable/DLL modificado despues de la ultima actualizacion: $($bf.FullName) (Mod: $($bf.LastWriteTime.ToString('yyyy-MM-dd HH:mm')) | Firma: $(Get-FileSignatureSummary $bf.FullName))")
                 }
+            }
+        }
+        if ($reshadeHits.Count -gt 0) {
+            $rsDir = $reshadeHits[0].Dir
+            $rsNames = ($reshadeHits | ForEach-Object { $_.Name } | Sort-Object -Unique) -join ', '
+            $rsLatest = ($reshadeHits | Sort-Object LastWriteTime -Descending | Select-Object -First 1).LastWriteTime.ToString('yyyy-MM-dd HH:mm')
+            if ($reshadeAddonFlag) {
+                Add-Finding -Level 'CRITICO' -Category 'DBD-Binarios' -Message ("ReShade con soporte completo de ADD-ONS detectado en $rsDir (archivos: $rsNames | ultimo uso: $rsLatest). Permite cargar plugins externos.")
+            } else {
+                Add-Finding -Level 'ADVERTENCIA' -Category 'DBD-Binarios' -Message ("ReShade detectado en $rsDir (archivos: $rsNames | ultimo uso: $rsLatest). Confirmar si el reglamento permite ReShade y revisar ReShadePreset.ini.")
             }
         }
         if ($binIssues -eq 0) {
@@ -1473,10 +1535,12 @@ if (Test-Path -LiteralPath $dbdConfigRoot) {
                 $badLines = @($extraLines | Where-Object { $_ -match $forbiddenIniRegex })
                 if ($badLines.Count -gt 0) {
                     $iniIssues++
-                    Add-Finding -Level 'CRITICO' -Category 'DBD-INI' -Message ("Engine.ini con modificaciones graficas/FOV prohibidas ($($badLines.Count)): " + (($badLines | Select-Object -First 8) -join ' | '))
+                    Add-Finding -Level 'CRITICO' -Category 'DBD-INI' -Message ("Engine.ini ($($cf.Name)) con modificaciones graficas/FOV prohibidas ($($badLines.Count)): " + (($badLines | Select-Object -First 8) -join ' | '))
                 } elseif ($extraLines.Count -gt 0) {
                     $iniIssues++
-                    Add-Finding -Level 'ADVERTENCIA' -Category 'DBD-INI' -Message ("Engine.ini con $($extraLines.Count) lineas fuera de las secciones oficiales. Revisar abajo.")
+                    $preview = ($extraLines | Select-Object -First 3) -join ' | '
+                    $more = if ($extraLines.Count -gt 3) { " (+$($extraLines.Count - 3) mas en Seccion 6)" } else { '' }
+                    Add-Finding -Level 'ADVERTENCIA' -Category 'DBD-INI' -Message ("Engine.ini ($($cf.Name)) con $($extraLines.Count) linea(s) fuera de las secciones oficiales: $preview$more")
                 }
                 if ($extraLines.Count -gt 0) {
                     Add-Line "      Lineas extra en Engine.ini:" -Color DarkGray
@@ -1589,7 +1653,28 @@ if (Test-Path $hostsPath) {
     $hostsActive = @(Get-Content $hostsPath | Where-Object { $_.Trim() -ne '' -and $_.Trim() -notmatch '^#' })
     if ($hostsActive.Count -gt 0) {
         Add-Line ("  Entradas activas en hosts: $($hostsActive.Count)")
-        $dbdHosts = @($hostsActive | Where-Object { $_ -match '(?i)(bhvr|deadbydaylight|\bdbd\b|epicgames|easyanticheat|steam|cloudfront|playfab)' })
+        $dbdHostRegex = '(?i)(^|\.)(bhvrdbd|bhvrinteractive|bhvr|behaviour|deadbydaylight|epicgames|easyanticheat|eac-cdn|eac-prod|steampowered|steamcommunity|steamstatic|steamcontent|playfabapi|cloudfront\.net)(\.|$)|(^|\.)dbd\.(com|net|gg|io)$'
+        $dbdHosts = New-Object System.Collections.Generic.List[string]
+        $seenHosts = @{}
+        foreach ($hl in $hostsActive) {
+            $clean = ($hl -replace '#.*$', '').Trim()
+            if (-not $clean) { continue }
+            $parts = $clean -split '\s+'
+            if ($parts.Count -lt 2) { continue }
+            $hostTokens = $parts[1..($parts.Count - 1)]
+            $matched = $false
+            foreach ($ht in $hostTokens) {
+                if ($ht -match $dbdHostRegex) { $matched = $true; break }
+            }
+            if ($matched) {
+                $norm = ($parts -join ' ')
+                $key = $norm.ToLower()
+                if (-not $seenHosts.ContainsKey($key)) {
+                    $seenHosts[$key] = $true
+                    $dbdHosts.Add($norm)
+                }
+            }
+        }
         if ($dbdHosts.Count -gt 0) {
             foreach ($dh in $dbdHosts) { Add-Finding -Level 'CRITICO' -Category 'Hosts' -Message ("Redireccion de servidores del juego/tienda/anticheat en hosts: $dh") }
         } else {
