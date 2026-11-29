@@ -1,0 +1,6 @@
+# El .exe se publica en Releases, no en el repositorio
+dist/
+*.exe
+
+# Reportes generados por la auditoria
+DBD_Auditoria_*.txt
