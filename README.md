@@ -54,7 +54,7 @@ Funcionan igual con el `.exe`: `DBD-Auditoria.exe -GamePath "D:\Juegos\Dead by D
 | Nivel | Significado |
 | --- | --- |
 | `CRITICO` | Rastro directo de trampa (cheat activo, mod de pak, `.ini` con CVars prohibidos, proxy local, driver de cheat...). |
-| `ADVERTENCIA` | Requiere revision manual: puede ser legitimo (por ejemplo, software de RGB o un programa en Descargas). |
+| `ADVERTENCIA` | Requiere revision manual: puede ser legitimo (por ejemplo, software de RGB, el driver de HWiNFO/CPU-Z/FanControl o un programa en Descargas). El reporte indica que comprobar en pantalla. |
 | `INFO` | Contexto, sin indicio de trampa. |
 
 Veredicto final: **ROJO** (hay criticos), **AMARILLO** (solo advertencias), **VERDE** (sin hallazgos) o **INCOMPLETO** (se ejecuto sin Administrador; repetir).

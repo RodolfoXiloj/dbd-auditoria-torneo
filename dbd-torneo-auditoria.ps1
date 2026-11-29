@@ -67,7 +67,7 @@ param(
 
 $ErrorActionPreference = 'SilentlyContinue'
 $ProgressPreference = 'SilentlyContinue'
-$ScriptVersion = '2.0.1'
+$ScriptVersion = '2.0.2'
 
 $IsAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
     [Security.Principal.WindowsBuiltInRole]::Administrator
@@ -354,6 +354,162 @@ function Get-FileSignatureSummary {
     } catch {
         return "ErrorFirma"
     }
+}
+
+# --- Herramientas legitimas de monitoreo/diagnostico que cargan un driver de kernel -------
+# Muchas extraen su .sys en C:\Windows\Temp o junto al .exe (incluso en Descargas) cada vez que
+# se abren. Se reconocen por la informacion de version del .sys con firma valida (o por su nombre
+# si el archivo ya se borro) y se busca el programa asociado. Nunca se dan por buenas: quedan como
+# ADVERTENCIA, porque un loader tambien puede usar estos mismos drivers firmados (BYOVD).
+$MonitorTools = @(
+    @{ Tool = 'HWiNFO';                      File = '^HWiNFO';                 Info = 'HWiNFO|REALiX';                                 Proc = '^HWiNFO';                         App = 'HWiNFO' },
+    @{ Tool = 'CPU-Z / HWMonitor (CPUID)';   File = '^cpuz\d*';                Info = 'CPUID|CPU-Z';                                   Proc = '^(cpuz|HWMonitor|PerfMonitor)';   App = 'CPU-Z|HWMonitor|CPUID' },
+    @{ Tool = 'GPU-Z';                       File = '^gpu-?z';                 Info = 'GPU-Z';                                         Proc = '^GPU-Z';                          App = 'GPU-Z' },
+    @{ Tool = 'AIDA64';                      File = '^kerneld';                Info = 'FinalWire|AIDA64';                              Proc = '^aida64';                         App = 'AIDA64' },
+    @{ Tool = 'Core Temp';                   File = '^ALSysIO';                Info = 'ALCPU|Core ?Temp';                              Proc = '^Core ?Temp';                     App = 'Core ?Temp' },
+    @{ Tool = 'WinRing0 (FanControl, LibreHardwareMonitor, ThrottleStop, OpenRGB...)'; File = '^WinRing0'; Info = 'OpenLibSys|WinRing0'; Proc = '^(FanControl|LibreHardwareMonitor|OpenHardwareMonitor|ThrottleStop|OpenRGB|SignalRgb|ZenTimings|HWiNFO)'; App = 'FanControl|Libre ?Hardware|Open ?Hardware|ThrottleStop|OpenRGB|SignalRGB' },
+    @{ Tool = 'PawnIO (FanControl, LibreHardwareMonitor)'; File = '^PawnIO';   Info = 'PawnIO';                                        Proc = '^(FanControl|LibreHardwareMonitor)'; App = 'PawnIO|FanControl|Libre ?Hardware' },
+    @{ Tool = 'MSI Afterburner';             File = '^RTCore';                 Info = 'RTCore|Afterburner|RivaTuner';                  Proc = '^(MSIAfterburner|RTSS)';          App = 'Afterburner|RivaTuner' },
+    @{ Tool = 'Sysinternals (Process Explorer / Process Monitor)'; File = '^(PROCEXP|PROCMON)\d*'; Info = 'Sysinternals|Process Explorer|Process Monitor'; Proc = '^(procexp|procmon)'; App = 'Process Explorer|Process Monitor|Sysinternals' },
+    @{ Tool = 'ThrottleStop';                File = '^ThrottleStop';           Info = 'ThrottleStop';                                  Proc = '^ThrottleStop';                   App = 'ThrottleStop' },
+    @{ Tool = 'OCCT';                        File = '^OCCT';                   Info = 'OCCT|OCBASE';                                   Proc = '^OCCT';                           App = 'OCCT' },
+    @{ Tool = 'AMD Ryzen Master';            File = '^AMDRyzenMaster';         Info = 'Ryzen Master';                                  Proc = '^AMDRyzenMaster';                 App = 'Ryzen Master' }
+)
+
+function Get-InstalledAppNames {
+    if ($null -eq $script:InstalledApps) {
+        $list = New-Object System.Collections.Generic.List[string]
+        foreach ($k in @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
+                         'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*',
+                         "$($T.Reg)\Software\Microsoft\Windows\CurrentVersion\Uninstall\*")) {
+            foreach ($it in @(Get-ItemProperty $k)) { if ($it.DisplayName) { $list.Add([string]$it.DisplayName) } }
+        }
+        $script:InstalledApps = $list
+    }
+    return $script:InstalledApps
+}
+
+function Get-DriverFacts {
+    param([string]$DriverPath)
+    $file = Resolve-DriverFile $DriverPath
+    $exists = [bool]($file -and (Test-Path -LiteralPath $file -PathType Leaf))
+    $identity = ''
+    if ($exists) {
+        try {
+            $vi = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($file)
+            $identity = (@($vi.FileDescription, $vi.ProductName, $vi.CompanyName, $vi.OriginalFilename) | Where-Object { $_ -and $_.Trim() } | ForEach-Object { $_.Trim() } | Select-Object -Unique) -join ' / '
+        } catch {}
+    }
+    $sig = Get-FileSignatureSummary $file
+    return [PSCustomObject]@{
+        File      = $file
+        Leaf      = $(if ($file) { [System.IO.Path]::GetFileName($file) } else { '' })
+        Exists    = $exists
+        Identity  = $identity
+        Signature = $sig
+        Signed    = ($sig -match '^Valida')
+    }
+}
+
+function Get-DriverFactsText {
+    param($Facts)
+    if (-not $Facts) { return '' }
+    $parts = @()
+    if ($Facts.Identity) { $parts += "Producto: $($Facts.Identity)" }
+    $parts += "Firma: $($Facts.Signature)"
+    return ($parts -join ' | ')
+}
+
+function Get-MonitorTool {
+    param($Facts, [string]$ServiceName)
+    foreach ($mt in $MonitorTools) {
+        $byInfo = [bool]($Facts.Identity -and $Facts.Identity -match "(?i)($($mt.Info))")
+        $byName = ($Facts.Leaf -match "(?i)$($mt.File)") -or ($ServiceName -match "(?i)$($mt.File)")
+        if (-not ($byInfo -or $byName)) { continue }
+        # Si el .sys existe debe tener firma valida y, si trae informacion de version, debe coincidir
+        # con la herramienta (asi un cheat no pasa por HWiNFO solo por llamarse igual).
+        if ($Facts.Exists -and (-not $Facts.Signed -or ($Facts.Identity -and -not $byInfo))) { return $null }
+        $evidence = ''
+        $procHit = @($allProcs | Where-Object { [System.IO.Path]::GetFileNameWithoutExtension([string]$_.Name) -match "(?i)$($mt.Proc)" } | Select-Object -First 1)
+        if ($procHit.Count -gt 0) {
+            $evidence = "en ejecucion: $($procHit[0].Name) (PID $($procHit[0].ProcessId))"
+        } else {
+            $app = @(Get-InstalledAppNames | Where-Object { $_ -match "(?i)($($mt.App))" } | Select-Object -First 1)
+            if ($app.Count -gt 0) { $evidence = "instalado: $($app[0])" }
+        }
+        return [PSCustomObject]@{ Tool = $mt.Tool; Evidence = $evidence }
+    }
+    return $null
+}
+
+function Get-MonitorNote {
+    param($Facts, $Mon)
+    $t = "Driver de la herramienta de monitoreo $($Mon.Tool) | " + (Get-DriverFactsText $Facts)
+    if ($Mon.Evidence) {
+        $t += " | Programa $($Mon.Evidence). Estas herramientas extraen su driver en Temp o junto al .exe al abrirse: es normal. Confirmar en pantalla."
+    } else {
+        $t += " | No se encontro el programa en ejecucion ni instalado (puede ser portable): pedir que lo abra en pantalla. Si no puede mostrarlo, tratar como CRITICO (un loader puede usar este mismo driver firmado)."
+    }
+    if (-not $Facts.Exists) { $t += " El .sys ya no existe, no se pudo verificar su firma." }
+    return $t
+}
+
+# Decide el nivel de un driver/servicio. Modo: Evento (7045), Cargado o Registrado (Win32_SystemDriver).
+function Get-DriverVerdict {
+    param([string]$ImagePath, [string]$ServiceName, [string]$Mode = 'Evento', [bool]$IsRecent = $true)
+    $drvRisk = Get-DriverRisk (Resolve-DriverFile $ImagePath)
+    if (-not $drvRisk) { $drvRisk = Get-DriverRisk $ServiceName }
+    $nameRisk = Get-NameRisk ($ServiceName + ' ' + $ImagePath)
+    $oddDrive = Test-RemovableOrUnmountedDrive $ImagePath
+    if ($Mode -eq 'Evento') {
+        $userPath = $ImagePath -match '(?i)\\(Temp|Downloads|Descargas|Public)\\|\\Users\\[^\\]+\\AppData\\'
+        $random = Test-RandomLookingName $ServiceName
+    } else {
+        $userPath = $ImagePath -match '(?i)\\(Temp|Downloads|Descargas|Public)\\|\\Users\\'
+        $random = $false
+    }
+    if (-not ($drvRisk -or $nameRisk -or $userPath -or $oddDrive -or $random)) { return $null }
+
+    $facts = Get-DriverFacts $ImagePath
+    $ft = Get-DriverFactsText $facts
+    $recentLvl = if ($IsRecent) { 'CRITICO' } else { 'ADVERTENCIA' }
+
+    if ($drvRisk -eq 'HIGH' -or $nameRisk -eq 'CHEAT') {
+        $why = "driver o herramienta usada por cheats | $ft"
+        if ($Mode -eq 'Cargado') { return [PSCustomObject]@{ Level = 'CRITICO'; Why = $why } }
+        if ($Mode -eq 'Registrado') { return [PSCustomObject]@{ Level = 'ADVERTENCIA'; Why = $why } }
+        return [PSCustomObject]@{ Level = $recentLvl; Why = $why }
+    }
+
+    $mon = Get-MonitorTool $facts $ServiceName
+    # Un driver CARGADO cuyo .sys ya no existe no se acepta como herramienta: los loaders lo borran tras cargarlo.
+    # En el historial (7045) si es normal que el archivo temporal ya no este.
+    if ($mon -and $Mode -eq 'Cargado' -and -not $facts.Exists) { $mon = $null }
+    if ($mon) {
+        if ($Mode -eq 'Registrado') { return [PSCustomObject]@{ Level = 'INFO'; Why = "driver de $($mon.Tool) registrado, no cargado ahora" } }
+        if ($Mode -eq 'Evento' -and -not $IsRecent) { return $null }
+        return [PSCustomObject]@{ Level = 'ADVERTENCIA'; Why = (Get-MonitorNote $facts $mon) }
+    }
+
+    if ($Mode -eq 'Cargado') {
+        if (-not $facts.Exists) { return [PSCustomObject]@{ Level = 'CRITICO'; Why = "driver cargado cuyo .sys ya NO existe en disco (los loaders lo borran despues de cargarlo); identificar que programa lo cargo | $ft" } }
+        if ($userPath -or $oddDrive -or -not $facts.Signed) { return [PSCustomObject]@{ Level = 'CRITICO'; Why = "cargado desde carpeta de usuario/Temp/USB o sin firma valida; identificar que programa lo cargo | $ft" } }
+        if ($drvRisk -eq 'UTIL') { return [PSCustomObject]@{ Level = 'ADVERTENCIA'; Why = "driver vulnerable conocido que instalan programas legitimos (MSI Afterburner, RGB, monitorizacion, Sysinternals); verificar en pantalla que ese programa este instalado. Si no lo esta, tratar como CRITICO | $ft" } }
+        if ($nameRisk -eq 'TOOL') { return [PSCustomObject]@{ Level = 'ADVERTENCIA'; Why = "nombre de herramienta de doble uso | $ft" } }
+        return $null
+    }
+    if ($Mode -eq 'Registrado') {
+        if ($userPath -or $oddDrive) { return [PSCustomObject]@{ Level = 'ADVERTENCIA'; Why = "driver en carpeta de usuario/Temp/USB registrado, no cargado ahora | $ft" } }
+        return $null
+    }
+    # Evento 7045
+    if ($ImagePath -match '(?i)\.sys"?\s*$' -and ($userPath -or $random)) {
+        return [PSCustomObject]@{ Level = $recentLvl; Why = "driver en carpeta de usuario/Temp o con nombre aleatorio | $ft" }
+    }
+    if ($IsRecent) {
+        return [PSCustomObject]@{ Level = 'ADVERTENCIA'; Why = "driver vulnerable conocido, herramienta de doble uso o ruta inusual | $ft" }
+    }
+    return $null
 }
 
 function Test-BcdFlag {
@@ -796,35 +952,30 @@ Add-Section "3. DRIVERS DE KERNEL Y SERVICIOS (EVENTO 7045 / EXIDOR / BYOVD / LA
 # 3A. Evento 7045 (servicios/drivers instalados) en los ultimos 30 dias
 $ev7045 = @(Get-WinEvent -FilterHashtable @{LogName = 'System'; Id = 7045; StartTime = $Since30} -MaxEvents 500)
 $recent7045 = @($ev7045 | Where-Object { $_.TimeCreated -ge $Cutoff })
-Add-Line ("  Eventos 7045 en 30 dias: $($ev7045.Count) | en las ultimas ${HoursBack}h: $($recent7045.Count)")
-$susp7045 = 0
+# Un mismo servicio se reinstala en cada arranque (HWiNFO, FrameView...): se agrupa por servicio + ruta
+$groups7045 = [ordered]@{}
 foreach ($ev in $ev7045) {
     $d = Get-EventDataMap $ev
-    $svcName = $d['ServiceName']
-    $imgPath = $d['ImagePath']
-    $isRecent = ($ev.TimeCreated -ge $Cutoff)
-    $isDriverFile = $imgPath -match '(?i)\.sys"?\s*$'
-    $drvRisk = Get-DriverRisk (Resolve-DriverFile $imgPath)
-    if (-not $drvRisk) { $drvRisk = Get-DriverRisk $svcName }
-    $nameRisk = Get-NameRisk ($svcName + ' ' + $imgPath)
-    $userPath = $imgPath -match '(?i)\\(Temp|Downloads|Descargas|Public)\\|\\Users\\[^\\]+\\AppData\\'
-    $oddDrive = Test-RemovableOrUnmountedDrive $imgPath
-    $random = Test-RandomLookingName $svcName
-
-    $lvl = $null
-    $why = ''
-    if ($drvRisk -eq 'HIGH' -or $nameRisk -eq 'CHEAT') {
-        $lvl = if ($isRecent) { 'CRITICO' } else { 'ADVERTENCIA' }; $why = 'driver/herramienta usada por cheats'
-    } elseif ($isDriverFile -and ($userPath -or $random)) {
-        $lvl = if ($isRecent) { 'CRITICO' } else { 'ADVERTENCIA' }; $why = 'driver en carpeta de usuario o con nombre aleatorio'
-    } elseif ($isRecent -and ($drvRisk -eq 'UTIL' -or $nameRisk -eq 'TOOL' -or $userPath -or $oddDrive -or $random)) {
-        $lvl = 'ADVERTENCIA'; $why = 'driver vulnerable conocido, herramienta de doble uso o ruta inusual'
+    $key = ([string]$d['ServiceName'] + '|' + [string]$d['ImagePath']).ToLower()
+    if (-not $groups7045.Contains($key)) {
+        $groups7045[$key] = [PSCustomObject]@{ Svc = [string]$d['ServiceName']; Img = [string]$d['ImagePath']; Newest = $ev.TimeCreated; Oldest = $ev.TimeCreated; Times = 0 }
     }
-    if ($lvl) {
+    $g = $groups7045[$key]
+    $g.Times++
+    if ($ev.TimeCreated -gt $g.Newest) { $g.Newest = $ev.TimeCreated }
+    if ($ev.TimeCreated -lt $g.Oldest) { $g.Oldest = $ev.TimeCreated }
+}
+Add-Line ("  Eventos 7045 en 30 dias: $($ev7045.Count) ($($groups7045.Count) servicios distintos) | en las ultimas ${HoursBack}h: $($recent7045.Count)")
+$susp7045 = 0
+foreach ($g in $groups7045.Values) {
+    $isRecent = ($g.Newest -ge $Cutoff)
+    $when = if ($g.Times -gt 1) { "$($g.Times) instalaciones (primera $($g.Oldest.ToString('yyyy-MM-dd HH:mm')), ultima $($g.Newest.ToString('yyyy-MM-dd HH:mm')))" } else { $g.Newest.ToString('yyyy-MM-dd HH:mm:ss') }
+    $v = Get-DriverVerdict -ImagePath $g.Img -ServiceName $g.Svc -Mode 'Evento' -IsRecent $isRecent
+    if ($v -and $v.Level -ne 'INFO') {
         $susp7045++
-        Add-Finding -Level $lvl -Category 'Evento-7045' -Message ("$($ev.TimeCreated.ToString('yyyy-MM-dd HH:mm:ss')) | Servicio: '$svcName' | Ruta: $imgPath | Motivo: $why")
+        Add-Finding -Level $v.Level -Category 'Evento-7045' -Message ("Servicio: '$($g.Svc)' | Ruta: $($g.Img) | $when | Motivo: $($v.Why)")
     } elseif ($isRecent) {
-        Add-Line ("    [Reciente] $($ev.TimeCreated.ToString('yyyy-MM-dd HH:mm:ss')) | $svcName | $imgPath") -Color Gray
+        Add-Line ("    [Reciente] $($g.Svc) | $($g.Img) | $when") -Color Gray
     }
 }
 if ($susp7045 -eq 0) {
@@ -838,25 +989,14 @@ $drvFindings = 0
 foreach ($drv in $allDrivers) {
     $dp = [string]$drv.PathName
     $dn = [string]$drv.Name
-    $risk = Get-DriverRisk (Resolve-DriverFile $dp)
-    if (-not $risk) { $risk = Get-DriverRisk $dn }
-    $nameRisk = Get-NameRisk ($dn + ' ' + $dp)
-    $userPath = $dp -match '(?i)\\(Temp|Downloads|Descargas|Public)\\|\\Users\\'
-    if (-not ($risk -or $nameRisk -or $userPath)) { continue }
-
-    $file = Resolve-DriverFile $dp
-    $sig = Get-FileSignatureSummary $file
-    if ($drv.State -eq 'Running') {
-        if ($risk -eq 'HIGH' -or $nameRisk -eq 'CHEAT' -or $userPath -or $sig -notmatch '^Valida') {
-            $drvFindings++
-            Add-Finding -Level 'CRITICO' -Category 'Driver-Activo' -Message ("Driver sospechoso CARGADO: $dn | Ruta: $dp | Firma: $sig")
-        } else {
-            $drvFindings++
-            Add-Finding -Level 'ADVERTENCIA' -Category 'Driver-Activo' -Message ("Driver vulnerable conocido CARGADO: $dn | Ruta: $dp | Firma: $sig. Lo instalan programas legitimos (MSI Afterburner, RGB, monitorizacion, Sysinternals); verificar en pantalla que ese programa este instalado. Si no lo esta, tratar como CRITICO.")
-        }
-    } elseif ($risk -eq 'HIGH' -or $nameRisk -eq 'CHEAT' -or $userPath) {
-        $drvFindings++
-        Add-Finding -Level 'ADVERTENCIA' -Category 'Driver-Registrado' -Message ("Driver sospechoso registrado (no cargado ahora): $dn | Estado: $($drv.State) | Ruta: $dp | Firma: $sig")
+    $loaded = ($drv.State -eq 'Running')
+    $v = Get-DriverVerdict -ImagePath $dp -ServiceName $dn -Mode $(if ($loaded) { 'Cargado' } else { 'Registrado' })
+    if (-not $v) { continue }
+    if ($v.Level -ne 'INFO') { $drvFindings++ }
+    if ($loaded) {
+        Add-Finding -Level $v.Level -Category 'Driver-Activo' -Message ("Driver CARGADO: $dn | Ruta: $dp | $($v.Why)")
+    } else {
+        Add-Finding -Level $v.Level -Category 'Driver-Registrado' -Message ("Driver registrado ($($drv.State)): $dn | Ruta: $dp | $($v.Why)")
     }
 }
 if ($drvFindings -eq 0) {
