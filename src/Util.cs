@@ -43,8 +43,15 @@ namespace DbdAudit
 
         // CHEAT: herramientas cuyo unico uso es hacer trampa. TOOL: doble uso (proxy, macros, depuradores).
         public static readonly Regex CheatRx = R(@"(exidor|cheat.?engine|kdmapper|drvmap|\bkdu\.exe|extreme.?injector|dll.?inject|injector|xenos|cursed.?market|dbd.?unlock|ssl.?bypass|skill.?check|aimbot|wallhack|speed.?hack|moonwalk|lag.?switch|clumsy|trigger.?bot|hwid.?spoof|spoofer)");
-        public static readonly Regex ToolRx = R(@"(process.?hacker|system.?informer|x64dbg|x32dbg|ollydbg|ida64|fiddler|mitmproxy|mitmdump|mitmweb|charles|burp.?suite|http.?toolkit|proxyman|netlimiter|netcut|windivert|autohotkey|ahk2exe|pulover|tinytask|macro.?recorder|xmouse.?button|voicemacro|jitbit|rewasd|interception|reshade|special.?k(32|64)?\b|nvidia.?inspector|(?<!iobit.{0,2})unlocker|bypass)");
+        // \bida64: el desensamblador IDA Pro, no AIDA64.
+        public static readonly Regex ToolRx = R(@"(process.?hacker|system.?informer|x64dbg|x32dbg|ollydbg|\bida64|fiddler|mitmproxy|mitmdump|mitmweb|charles|burp.?suite|http.?toolkit|proxyman|netlimiter|netcut|windivert|autohotkey|ahk2exe|pulover|tinytask|macro.?recorder|xmouse.?button|voicemacro|jitbit|rewasd|interception|reshade|special.?k(32|64)?\b|nvidia.?inspector|(?<!iobit.{0,2})unlocker|bypass)");
+        private static readonly Regex ToolNoReshadeRx = R(@"(process.?hacker|system.?informer|x64dbg|x32dbg|ollydbg|\bida64|fiddler|mitmproxy|mitmdump|mitmweb|charles|burp.?suite|http.?toolkit|proxyman|netlimiter|netcut|windivert|autohotkey|ahk2exe|pulover|tinytask|macro.?recorder|xmouse.?button|voicemacro|jitbit|rewasd|interception|special.?k(32|64)?\b|nvidia.?inspector|(?<!iobit.{0,2})unlocker|bypass)");
+        private static readonly Regex ReshadeRx = R("reshade");
         private static readonly Regex UsersSeg = R(@"\\Users\\[^\\""]+");
+
+        // Instaladores/desinstaladores temporales de NSIS (nsXXXX.tmp) e Inno Setup (is-XXXX.tmp)
+        public static readonly Regex InstallerTempRx = R(@"\\Temp\\(ns[a-z0-9]{1,8}|is-[a-z0-9]{4,12})\.tmp\\");
+        public static readonly Regex ProgramFilesRx = R(@"^[A-Z]:\\Program Files( \(x86\))?\\");
 
         // HIGH: drivers de loaders/cheats. UTIL: drivers vulnerables que tambien instalan programas legitimos.
         public static readonly Regex DrvHighRx = R(@"(^|\\)(iqvw64e|capcom|dbk64|dbk32|kdmapper|drvmap|windivert(32|64)?|mhyprot\d*|zam64|zamguard64|atillk64|phymemx?64|physmem)(\.sys)?$");
@@ -76,6 +83,15 @@ namespace DbdAudit
             if (CheatRx.IsMatch(n)) return "CHEAT";
             if (ToolRx.IsMatch(n)) return "TOOL";
             return null;
+        }
+
+        // El unico motivo es ReShade (instalador, carpeta temporal...). En el historial va como INFO:
+        // la decision sobre ReShade se toma con lo que hay en la carpeta del juego (seccion 5).
+        public static bool ReshadeOnly(string name)
+        {
+            if (string.IsNullOrWhiteSpace(name)) return false;
+            string n = UsersSeg.Replace(name, @"\Users\_");
+            return ReshadeRx.IsMatch(n) && !CheatRx.IsMatch(n) && !ToolNoReshadeRx.IsMatch(n);
         }
 
         public static string DriverRisk(string name)

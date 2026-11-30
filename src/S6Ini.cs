@@ -35,7 +35,8 @@ namespace DbdAudit
                     FileInfo item;
                     try { item = new FileInfo(path); } catch { continue; }
                     string name = item.Name;
-                    string[] nonEmpty = U.ReadLines(path).Where(l => l.Trim() != "").ToArray();
+                    // Sin lineas vacias ni comentarios (UE5 escribe ";METADATA=(Diff=true, UseCommands=true)" al inicio)
+                    string[] nonEmpty = U.ReadLines(path).Where(l => l.Trim() != "" && !l.TrimStart().StartsWith(";") && !l.TrimStart().StartsWith("#")).ToArray();
                     if (nonEmpty.Length > 0 || item.IsReadOnly || MainIniRx.IsMatch(name))
                         R.Line("    - " + name + " | " + item.Length + " bytes | " + nonEmpty.Length + " lineas | Mod: " + U.FmtM(item.LastWriteTime) + " | Solo lectura: " + item.IsReadOnly);
 

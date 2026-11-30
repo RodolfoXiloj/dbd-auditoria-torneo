@@ -67,7 +67,7 @@ param(
 
 $ErrorActionPreference = 'SilentlyContinue'
 $ProgressPreference = 'SilentlyContinue'
-$ScriptVersion = '2.1.0'
+$ScriptVersion = '2.1.1'
 
 $IsAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
     [Security.Principal.WindowsBuiltInRole]::Administrator
@@ -295,7 +295,34 @@ function Test-RemovableOrUnmountedDrive {
 # TOOL  : herramientas de doble uso (proxy, macros, depuradores). Activas = grave;
 #         en el historial = revision manual.
 $CheatRegex = '(?i)(exidor|cheat.?engine|kdmapper|drvmap|\bkdu\.exe|extreme.?injector|dll.?inject|injector|xenos|cursed.?market|dbd.?unlock|ssl.?bypass|skill.?check|aimbot|wallhack|speed.?hack|moonwalk|lag.?switch|clumsy|trigger.?bot|hwid.?spoof|spoofer)'
-$ToolRegex  = '(?i)(process.?hacker|system.?informer|x64dbg|x32dbg|ollydbg|ida64|fiddler|mitmproxy|mitmdump|mitmweb|charles|burp.?suite|http.?toolkit|proxyman|netlimiter|netcut|windivert|autohotkey|ahk2exe|pulover|tinytask|macro.?recorder|xmouse.?button|voicemacro|jitbit|rewasd|interception|reshade|special.?k(32|64)?\b|nvidia.?inspector|(?<!iobit.{0,2})unlocker|bypass)'
+# \bida64: el desensamblador IDA Pro, no AIDA64.
+$ToolRegex  = '(?i)(process.?hacker|system.?informer|x64dbg|x32dbg|ollydbg|\bida64|fiddler|mitmproxy|mitmdump|mitmweb|charles|burp.?suite|http.?toolkit|proxyman|netlimiter|netcut|windivert|autohotkey|ahk2exe|pulover|tinytask|macro.?recorder|xmouse.?button|voicemacro|jitbit|rewasd|interception|reshade|special.?k(32|64)?\b|nvidia.?inspector|(?<!iobit.{0,2})unlocker|bypass)'
+$ToolNoReshadeRegex = '(?i)(process.?hacker|system.?informer|x64dbg|x32dbg|ollydbg|\bida64|fiddler|mitmproxy|mitmdump|mitmweb|charles|burp.?suite|http.?toolkit|proxyman|netlimiter|netcut|windivert|autohotkey|ahk2exe|pulover|tinytask|macro.?recorder|xmouse.?button|voicemacro|jitbit|rewasd|interception|special.?k(32|64)?\b|nvidia.?inspector|(?<!iobit.{0,2})unlocker|bypass)'
+
+# Instaladores/desinstaladores temporales de NSIS (nsXXXX.tmp) e Inno Setup (is-XXXX.tmp)
+$InstallerTempRegex = '(?i)\\Temp\\(ns[a-z0-9]{1,8}|is-[a-z0-9]{4,12})\.tmp\\'
+$ProgramFilesRegex  = '(?i)^[A-Z]:\\Program Files( \(x86\))?\\'
+
+# El unico motivo es ReShade (instalador, carpeta temporal...). En el historial va como INFO:
+# la decision sobre ReShade se toma con lo que hay en la carpeta del juego (seccion 5).
+function Test-ReshadeOnly {
+    param([string]$Name)
+    if ([string]::IsNullOrWhiteSpace($Name)) { return $false }
+    $n = $Name -replace '(?i)\\Users\\[^\\"]+', '\Users\_'
+    return (($n -match '(?i)reshade') -and ($n -notmatch $CheatRegex) -and ($n -notmatch $ToolNoReshadeRegex))
+}
+
+# Ejecutable en Temp/Descargas/USB que no es sospechoso: instalador temporal o firmado digitalmente.
+# Devuelve el motivo (para un hallazgo INFO) o $null si sigue siendo ADVERTENCIA.
+function Get-BenignLocationNote {
+    param([string]$Path, [bool]$Exists)
+    if ($Path -match $InstallerTempRegex) { return 'instalador/desinstalador temporal (NSIS / Inno Setup)' }
+    if ($Exists) {
+        $sig = Get-FileSignatureSummary $Path
+        if ($sig -match '^Valida') { return "firma digital $sig" }
+    }
+    return $null
+}
 
 function Get-NameRisk {
     param([string]$Name)
@@ -363,7 +390,13 @@ function Get-FileSignatureSummary {
 # ADVERTENCIA, porque un loader tambien puede usar estos mismos drivers firmados (BYOVD).
 $MonitorTools = @(
     @{ Tool = 'HWiNFO';                      File = '^HWiNFO';                 Info = 'HWiNFO|REALiX';                                 Proc = '^HWiNFO';                         App = 'HWiNFO' },
-    @{ Tool = 'CPU-Z / HWMonitor (CPUID)';   File = '^cpuz\d*';                Info = 'CPUID|CPU-Z';                                   Proc = '^(cpuz|HWMonitor|PerfMonitor)';   App = 'CPU-Z|HWMonitor|CPUID' },
+    # El driver de CPUID tambien lo cargan Armoury Crate, NZXT CAM, iCUE, MSI Center, Gigabyte...
+    @{ Tool = 'CPU-Z / HWMonitor (CPUID)';   File = '^cpuz\d*';                Info = 'CPUID|CPU-Z';
+       Proc = '^(cpuz|HWMonitor|PerfMonitor|ArmouryCrate|AISuite|LightingService|NZXT ?CAM|iCUE|Corsair|MSI.?Center|DragonCenter|GCC|RGBFusion|AorusEngine|EasyTune)';
+       App  = 'CPU-Z|HWMonitor|CPUID|Armoury Crate|AI Suite|NZXT CAM|iCUE|MSI Center|Dragon Center|Gigabyte Control Center|RGB Fusion|AORUS|EasyTune' },
+    @{ Tool = 'ASUS (Armoury Crate / AI Suite / Aura)'; File = '^(AsIO\d*|asusgio\d*|AsUpIO\d*|MsIo(32|64)?)'; Info = 'ASUSTeK|Asustek|MICSYS|AsIO|MsIo';
+       Proc = '^(ArmouryCrate|AsusCertService|LightingService|AISuite|AsusFanControlService|AuraService|ROGLiveService|Viper)';
+       App  = 'Armoury Crate|AI Suite|Aura|ASUS|Viper' },
     @{ Tool = 'GPU-Z';                       File = '^gpu-?z';                 Info = 'GPU-Z';                                         Proc = '^GPU-Z';                          App = 'GPU-Z' },
     @{ Tool = 'AIDA64';                      File = '^kerneld';                Info = 'FinalWire|AIDA64';                              Proc = '^aida64';                         App = 'AIDA64' },
     @{ Tool = 'Core Temp';                   File = '^ALSysIO';                Info = 'ALCPU|Core ?Temp';                              Proc = '^Core ?Temp';                     App = 'Core ?Temp' },
@@ -446,7 +479,7 @@ function Get-MonitorNote {
     param($Facts, $Mon)
     $t = "Driver de la herramienta de monitoreo $($Mon.Tool) | " + (Get-DriverFactsText $Facts)
     if ($Mon.Evidence) {
-        $t += " | Programa $($Mon.Evidence). Estas herramientas extraen su driver en Temp o junto al .exe al abrirse: es normal. Confirmar en pantalla."
+        $t += " | Programa $($Mon.Evidence). Ese programa carga este driver (a veces lo extrae en Temp o junto al .exe): es normal. Confirmar en pantalla."
     } else {
         $t += " | No se encontro el programa en ejecucion ni instalado (puede ser portable): pedir que lo abra en pantalla. Si no puede mostrarlo, tratar como CRITICO (un loader puede usar este mismo driver firmado)."
     }
@@ -789,7 +822,8 @@ foreach ($p in $allProcs) {
 
     $risk = Get-NameRisk $p.Name
     $why  = 'nombre'
-    if (-not $risk -and $exe) { $risk = Get-NameRisk $exe; $why = 'ruta' }
+    $matched = [string]$p.Name
+    if (-not $risk -and $exe) { $risk = Get-NameRisk $exe; $why = 'ruta'; $matched = $exe }
     if (-not $risk -and $exe) {
         if (-not $viCache.ContainsKey($exe)) {
             $viText = ''
@@ -801,10 +835,11 @@ foreach ($p in $allProcs) {
         }
         $risk = Get-NameRisk $viCache[$exe]
         $why  = 'informacion de version (posible ejecutable renombrado o compilado)'
+        $matched = $viCache[$exe]
     }
 
     if ($risk) {
-        $flaggedProcs += [PSCustomObject]@{ Proc = $p; Why = $why }
+        $flaggedProcs += [PSCustomObject]@{ Proc = $p; Why = $why; Reshade = (Test-ReshadeOnly $matched) }
     } elseif ($pname -match $periphRegex) {
         $periphProcs += $p
     }
@@ -816,7 +851,11 @@ foreach ($p in $allProcs) {
 
 if ($flaggedProcs.Count -gt 0) {
     foreach ($fp in $flaggedProcs) {
-        Add-Finding -Level 'CRITICO' -Category 'Procesos' -Message ("Proceso de cheat/proxy/macro/lag switch ACTIVO: $($fp.Proc.Name) (PID $($fp.Proc.ProcessId)) | Detectado por $($fp.Why) | Ruta: $($fp.Proc.ExecutablePath)")
+        if ($fp.Reshade) {
+            Add-Finding -Level 'ADVERTENCIA' -Category 'Procesos' -Message ("ReShade (instalador o herramienta) abierto: $($fp.Proc.Name) (PID $($fp.Proc.ProcessId)) | Ruta: $($fp.Proc.ExecutablePath). Confirmar si el reglamento permite ReShade.")
+        } else {
+            Add-Finding -Level 'CRITICO' -Category 'Procesos' -Message ("Proceso de cheat/proxy/macro/lag switch ACTIVO: $($fp.Proc.Name) (PID $($fp.Proc.ProcessId)) | Detectado por $($fp.Why) | Ruta: $($fp.Proc.ExecutablePath)")
+        }
     }
 } else {
     Add-Finding -Level 'OK' -Category 'Procesos' -Message ("Revisados $($allProcs.Count) procesos (nombre, ruta e info de version): ninguno de cheat, proxy, macro o lag switch conocido.")
@@ -830,7 +869,9 @@ if ($periphProcs.Count -gt 0) {
 }
 
 foreach ($tp in $tempProcs) {
-    Add-Finding -Level 'ADVERTENCIA' -Category 'Procesos' -Message ("Proceso ejecutandose desde Temp/Descargas/USB: $($tp.Name) (PID $($tp.ProcessId)) | Ruta: $($tp.ExecutablePath) | Firma: $(Get-FileSignatureSummary $tp.ExecutablePath)")
+    $tpSig = Get-FileSignatureSummary $tp.ExecutablePath
+    $tpLvl = if ($tpSig -match '^Valida') { 'INFO' } else { 'ADVERTENCIA' }
+    Add-Finding -Level $tpLvl -Category 'Procesos' -Message ("Proceso ejecutandose desde Temp/Descargas/USB: $($tp.Name) (PID $($tp.ProcessId)) | Ruta: $($tp.ExecutablePath) | Firma: $tpSig")
 }
 
 # Archivos de macros (.ahk/.ah2/.mcr/.pmc/.amc) en Escritorio, Documentos, Descargas e Inicio (2 niveles)
@@ -1118,15 +1159,26 @@ if ($bamAccessible) {
         if ($risk -eq 'CHEAT') {
             $bamAlerts++
             Add-Finding -Level 'CRITICO' -Category 'BAM/DAM' -Message ("Cheat ejecutado: $($be.Time.ToString('yyyy-MM-dd HH:mm:ss')) | $($be.Path)$tag")
+        } elseif ($risk -eq 'TOOL' -and (Test-ReshadeOnly $be.Path)) {
+            Add-Finding -Level 'INFO' -Category 'BAM/DAM' -Message ("Rastro de ReShade (la decision sobre ReShade esta en la seccion 5): $($be.Time.ToString('yyyy-MM-dd HH:mm:ss')) | $($be.Path)$tag")
         } elseif ($risk -eq 'TOOL') {
             $bamAlerts++
             Add-Finding -Level 'ADVERTENCIA' -Category 'BAM/DAM' -Message ("Herramienta de proxy/macro/depuracion ejecutada: $($be.Time.ToString('yyyy-MM-dd HH:mm:ss')) | $($be.Path)$tag")
         } elseif ((-not $be.Exists) -and $isDrivePath -and $be.Path -notmatch $benignDeleted) {
-            $bamAlerts++
-            Add-Finding -Level 'ADVERTENCIA' -Category 'BAM/DAM' -Message ("Ejecutado y BORRADO despues: $($be.Time.ToString('yyyy-MM-dd HH:mm:ss')) | $($be.Path)")
+            if ($be.Path -match $ProgramFilesRegex) {
+                Add-Finding -Level 'INFO' -Category 'BAM/DAM' -Message ("Programa instalado que ya no existe (actualizacion o desinstalacion): $($be.Time.ToString('yyyy-MM-dd HH:mm:ss')) | $($be.Path)")
+            } else {
+                $bamAlerts++
+                Add-Finding -Level 'ADVERTENCIA' -Category 'BAM/DAM' -Message ("Ejecutado y BORRADO despues: $($be.Time.ToString('yyyy-MM-dd HH:mm:ss')) | $($be.Path)")
+            }
         } elseif ($isDrivePath -and ($riskPath -or (Test-RandomLookingName $base))) {
-            $bamAlerts++
-            Add-Finding -Level 'ADVERTENCIA' -Category 'BAM/DAM' -Message ("Ejecutado desde Descargas/Temp/USB o con nombre aleatorio: $($be.Time.ToString('yyyy-MM-dd HH:mm:ss')) | $($be.Path)$tag")
+            $benign = Get-BenignLocationNote $be.Path $be.Exists
+            if ($benign) {
+                Add-Finding -Level 'INFO' -Category 'BAM/DAM' -Message ("Ejecutado desde Descargas/Temp/USB, ${benign}: $($be.Time.ToString('yyyy-MM-dd HH:mm:ss')) | $($be.Path)$tag")
+            } else {
+                $bamAlerts++
+                Add-Finding -Level 'ADVERTENCIA' -Category 'BAM/DAM' -Message ("Ejecutado desde Descargas/Temp/USB o con nombre aleatorio: $($be.Time.ToString('yyyy-MM-dd HH:mm:ss')) | $($be.Path)$tag")
+            }
         }
     }
     if ($bamAlerts -eq 0) {
@@ -1177,10 +1229,19 @@ foreach ($ua in $uaSorted) {
     if ($risk -eq 'CHEAT') {
         $uaSusp++
         Add-Finding -Level 'CRITICO' -Category 'UserAssist' -Message ("$($ua.Time.ToString('yyyy-MM-dd HH:mm:ss')) (x$($ua.Count)) | $($ua.Name)")
+    } elseif ($risk -eq 'TOOL' -and (Test-ReshadeOnly $ua.Name)) {
+        Add-Finding -Level 'INFO' -Category 'UserAssist' -Message ("Rastro de ReShade (la decision sobre ReShade esta en la seccion 5): $($ua.Time.ToString('yyyy-MM-dd HH:mm:ss')) | $($ua.Name)")
     } elseif ($risk -eq 'TOOL' -or $fromDl) {
-        $uaSusp++
-        $tag = if ($ua.Name -match '^[A-Za-z]:\\' -and -not (Test-Path -LiteralPath $ua.Name)) { " [BORRADO]" } else { "" }
-        Add-Finding -Level 'ADVERTENCIA' -Category 'UserAssist' -Message ("Herramienta o ejecutable de Descargas/Temp abierto: $($ua.Time.ToString('yyyy-MM-dd HH:mm:ss')) | $($ua.Name)$tag")
+        $resolved = $ua.Name.Replace('{374DE290-123F-4565-9164-39C4925E467B}', $T.Downloads)
+        $uaExists = ($resolved -match '^[A-Za-z]:\\') -and (Test-Path -LiteralPath $resolved -PathType Leaf)
+        $benign = if (-not $risk) { Get-BenignLocationNote $resolved $uaExists } else { $null }
+        $tag = if ($resolved -match '^[A-Za-z]:\\' -and -not $uaExists) { " [BORRADO]" } else { "" }
+        if ($benign) {
+            Add-Finding -Level 'INFO' -Category 'UserAssist' -Message ("Ejecutable de Descargas/Temp abierto, ${benign}: $($ua.Time.ToString('yyyy-MM-dd HH:mm:ss')) | $($ua.Name)")
+        } else {
+            $uaSusp++
+            Add-Finding -Level 'ADVERTENCIA' -Category 'UserAssist' -Message ("Herramienta o ejecutable de Descargas/Temp abierto: $($ua.Time.ToString('yyyy-MM-dd HH:mm:ss')) | $($ua.Name)$tag")
+        }
     }
 }
 if ($uaSusp -eq 0) {
@@ -1202,6 +1263,8 @@ if ($pfFiles.Count -gt 0) {
         if ($risk -eq 'CHEAT') {
             $pfAlerts++
             Add-Finding -Level 'CRITICO' -Category 'Prefetch' -Message ("Cheat ejecutado (Prefetch): $exeName (ultima ejecucion: $($pf.LastWriteTime.ToString('yyyy-MM-dd HH:mm:ss')))")
+        } elseif ($risk -eq 'TOOL' -and (Test-ReshadeOnly $exeName)) {
+            Add-Finding -Level 'INFO' -Category 'Prefetch' -Message ("Rastro de ReShade (la decision sobre ReShade esta en la seccion 5): $exeName (ultima ejecucion: $($pf.LastWriteTime.ToString('yyyy-MM-dd HH:mm:ss')))")
         } elseif ($risk -eq 'TOOL' -or (Test-RandomLookingName $exeBase)) {
             $pfAlerts++
             Add-Finding -Level 'ADVERTENCIA' -Category 'Prefetch' -Message ("Herramienta o nombre aleatorio en Prefetch: $exeName (ultima ejecucion: $($pf.LastWriteTime.ToString('yyyy-MM-dd HH:mm:ss')))")
@@ -1263,12 +1326,17 @@ foreach ($ar in (@($T.AppData, $T.Local) | Where-Object { $_ -and (Test-Path $_)
         }
     } catch {}
 }
-if ($suspArtifacts.Count -gt 0) {
-    foreach ($sa in ($suspArtifacts | Sort-Object LastWriteTime -Descending | Select-Object -First 20)) {
-        $lvl = if ($sa.Risk -eq 'CHEAT') { 'CRITICO' } else { 'ADVERTENCIA' }
-        Add-Finding -Level $lvl -Category 'Artefactos' -Message ("Archivo/carpeta reciente con nombre de cheat/herramienta: $($sa.FullName) (Mod: $($sa.LastWriteTime.ToString('yyyy-MM-dd HH:mm:ss')))")
+$artAlerts = 0
+foreach ($sa in ($suspArtifacts | Sort-Object LastWriteTime -Descending | Select-Object -First 20)) {
+    if ($sa.Risk -eq 'TOOL' -and (Test-ReshadeOnly ([System.IO.Path]::GetFileName($sa.FullName)))) {
+        Add-Finding -Level 'INFO' -Category 'Artefactos' -Message ("Rastro de ReShade (la decision sobre ReShade esta en la seccion 5): $($sa.FullName) (Mod: $($sa.LastWriteTime.ToString('yyyy-MM-dd HH:mm:ss')))")
+        continue
     }
-} else {
+    $artAlerts++
+    $lvl = if ($sa.Risk -eq 'CHEAT') { 'CRITICO' } else { 'ADVERTENCIA' }
+    Add-Finding -Level $lvl -Category 'Artefactos' -Message ("Archivo/carpeta reciente con nombre de cheat/herramienta: $($sa.FullName) (Mod: $($sa.LastWriteTime.ToString('yyyy-MM-dd HH:mm:ss')))")
+}
+if ($artAlerts -eq 0) {
     Add-Finding -Level 'OK' -Category 'Artefactos' -Message "Sin archivos/carpetas recientes con nombres de cheats o herramientas en Temp, AppData ni Descargas."
 }
 
@@ -1300,13 +1368,18 @@ if (Test-Path $muiPath) {
             if ($mp3.Name -match '(?i)\.FriendlyAppName$' -and $valStr) { $muiMap[$keyLower].Label = $valStr }
         }
     }
-    if ($muiMap.Count -gt 0) {
-        foreach ($mh in ($muiMap.Values | Select-Object -First 15)) {
-            $lvl = if ($mh.Risk -eq 'CHEAT') { 'CRITICO' } else { 'ADVERTENCIA' }
-            $lbl = if ($mh.Label) { " -> $($mh.Label)" } else { '' }
-            Add-Finding -Level $lvl -Category 'MuiCache' -Message ("Ejecutable abierto alguna vez (sin fecha): $($mh.Path)$lbl")
+    $muiAlerts = 0
+    foreach ($mh in ($muiMap.Values | Select-Object -First 15)) {
+        $lbl = if ($mh.Label) { " -> $($mh.Label)" } else { '' }
+        if ($mh.Risk -eq 'TOOL' -and (Test-ReshadeOnly ("$($mh.Path) $($mh.Label)"))) {
+            Add-Finding -Level 'INFO' -Category 'MuiCache' -Message ("Rastro de ReShade (la decision sobre ReShade esta en la seccion 5): $($mh.Path)$lbl")
+            continue
         }
-    } else {
+        $muiAlerts++
+        $lvl = if ($mh.Risk -eq 'CHEAT') { 'CRITICO' } else { 'ADVERTENCIA' }
+        Add-Finding -Level $lvl -Category 'MuiCache' -Message ("Ejecutable abierto alguna vez (sin fecha): $($mh.Path)$lbl")
+    }
+    if ($muiAlerts -eq 0) {
         Add-Finding -Level 'OK' -Category 'MuiCache' -Message "MuiCache sin rastros de cheats, proxies ni macros."
     }
 }
@@ -1340,12 +1413,17 @@ foreach ($drv in ([System.IO.DriveInfo]::GetDrives() | Where-Object { $_.IsReady
         }
     } catch {}
 }
-if ($recentDel.Count -gt 0) {
-    foreach ($rd in ($recentDel | Sort-Object Time -Descending | Select-Object -First 12)) {
-        $lvl = if ($rd.Risk -eq 'CHEAT') { 'CRITICO' } else { 'ADVERTENCIA' }
-        Add-Finding -Level $lvl -Category 'Papelera' -Message ("Borrado en la ventana ($($rd.Time.ToString('yyyy-MM-dd HH:mm'))): $($rd.Orig)")
+$delAlerts = 0
+foreach ($rd in ($recentDel | Sort-Object Time -Descending | Select-Object -First 12)) {
+    if ($rd.Risk -eq 'TOOL' -and (Test-ReshadeOnly (Split-Path $rd.Orig -Leaf))) {
+        Add-Finding -Level 'INFO' -Category 'Papelera' -Message ("Rastro de ReShade borrado ($($rd.Time.ToString('yyyy-MM-dd HH:mm'))): $($rd.Orig)")
+        continue
     }
-} else {
+    $delAlerts++
+    $lvl = if ($rd.Risk -eq 'CHEAT') { 'CRITICO' } else { 'ADVERTENCIA' }
+    Add-Finding -Level $lvl -Category 'Papelera' -Message ("Borrado en la ventana ($($rd.Time.ToString('yyyy-MM-dd HH:mm'))): $($rd.Orig)")
+}
+if ($delAlerts -eq 0) {
     Add-Finding -Level 'OK' -Category 'Papelera' -Message "Sin ejecutables, DLL, PAK, macros ni .ini de DBD enviados a la Papelera en la ventana."
 }
 
@@ -1646,7 +1724,8 @@ if (Test-Path -LiteralPath $dbdConfigRoot) {
         Add-Line ("  Perfil de configuracion: $($cf.FullName)") -Color White
         foreach ($item in $iniList) {
             $iniName = $item.Name
-            $nonEmpty = @(Get-Content -LiteralPath $item.FullName | Where-Object { $_.Trim() -ne '' })
+            # Sin lineas vacias ni comentarios (UE5 escribe ";METADATA=(Diff=true, UseCommands=true)" al inicio)
+            $nonEmpty = @(Get-Content -LiteralPath $item.FullName | Where-Object { $_.Trim() -ne '' -and $_.TrimStart() -notmatch '^[;#]' })
             if ($nonEmpty.Count -gt 0 -or $item.IsReadOnly -or $iniName -match '(?i)^(Engine|GameUserSettings|Scalability|Input)\.ini$') {
                 Add-Line ("    - $iniName | $($item.Length) bytes | $($nonEmpty.Count) lineas | Mod: $($item.LastWriteTime.ToString('yyyy-MM-dd HH:mm')) | Solo lectura: $($item.IsReadOnly)")
             }

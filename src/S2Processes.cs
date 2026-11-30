@@ -23,6 +23,7 @@ namespace DbdAudit
             List<ProcInfo> tempProcs = new List<ProcInfo>();
             List<ProcInfo> dbdProcs = new List<ProcInfo>();
             Dictionary<string, string> viCache = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            HashSet<int> reshadeProcs = new HashSet<int>();
 
             foreach (ProcInfo p in procs)
             {
@@ -32,7 +33,8 @@ namespace DbdAudit
 
                 string risk = U.NameRisk(p.Name);
                 string why = "nombre";
-                if (risk == null && exe != "") { risk = U.NameRisk(exe); why = "ruta"; }
+                string matched = p.Name;
+                if (risk == null && exe != "") { risk = U.NameRisk(exe); why = "ruta"; matched = exe; }
                 if (risk == null && exe != "")
                 {
                     string vi;
@@ -49,9 +51,14 @@ namespace DbdAudit
                     }
                     risk = U.NameRisk(vi);
                     why = "informacion de version (posible ejecutable renombrado o compilado)";
+                    matched = vi;
                 }
 
-                if (risk != null) flagged.Add(new KeyValuePair<ProcInfo, string>(p, why));
+                if (risk != null)
+                {
+                    flagged.Add(new KeyValuePair<ProcInfo, string>(p, why));
+                    if (U.ReshadeOnly(matched)) reshadeProcs.Add(p.Pid);
+                }
                 else if (PeriphRx.IsMatch(U.LeafNoExt(p.Name))) periph.Add(p);
 
                 if (risk == null && exe != "" && (TempExeRx.IsMatch(exe) || U.RemovableOrUnmounted(exe))) tempProcs.Add(p);
@@ -60,7 +67,12 @@ namespace DbdAudit
             if (flagged.Count > 0)
             {
                 foreach (KeyValuePair<ProcInfo, string> f in flagged)
-                    R.Finding(Level.Critico, "Procesos", "Proceso de cheat/proxy/macro/lag switch ACTIVO: " + f.Key.Name + " (PID " + f.Key.Pid + ") | Detectado por " + f.Value + " | Ruta: " + f.Key.Path);
+                {
+                    if (reshadeProcs.Contains(f.Key.Pid))
+                        R.Finding(Level.Advertencia, "Procesos", "ReShade (instalador o herramienta) abierto: " + f.Key.Name + " (PID " + f.Key.Pid + ") | Ruta: " + f.Key.Path + ". Confirmar si el reglamento permite ReShade.");
+                    else
+                        R.Finding(Level.Critico, "Procesos", "Proceso de cheat/proxy/macro/lag switch ACTIVO: " + f.Key.Name + " (PID " + f.Key.Pid + ") | Detectado por " + f.Value + " | Ruta: " + f.Key.Path);
+                }
             }
             else
             {
@@ -78,7 +90,10 @@ namespace DbdAudit
             }
 
             foreach (ProcInfo t in tempProcs)
-                R.Finding(Level.Advertencia, "Procesos", "Proceso ejecutandose desde Temp/Descargas/USB: " + t.Name + " (PID " + t.Pid + ") | Ruta: " + t.Path + " | Firma: " + Signature.Summary(t.Path));
+            {
+                string sig = Signature.Summary(t.Path);
+                R.Finding(Signature.IsValid(sig) ? Level.Info : Level.Advertencia, "Procesos", "Proceso ejecutandose desde Temp/Descargas/USB: " + t.Name + " (PID " + t.Pid + ") | Ruta: " + t.Path + " | Firma: " + sig);
+            }
 
             MacroFiles();
             Autostart();

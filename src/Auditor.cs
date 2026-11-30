@@ -336,7 +336,13 @@ namespace DbdAudit
         private static readonly MonitorTool[] MonitorTools = new[]
         {
             new MonitorTool("HWiNFO", "^HWiNFO", "HWiNFO|REALiX", "^HWiNFO", "HWiNFO"),
-            new MonitorTool("CPU-Z / HWMonitor (CPUID)", @"^cpuz\d*", "CPUID|CPU-Z", "^(cpuz|HWMonitor|PerfMonitor)", "CPU-Z|HWMonitor|CPUID"),
+            // El driver de CPUID tambien lo cargan Armoury Crate, NZXT CAM, iCUE, MSI Center, Gigabyte...
+            new MonitorTool("CPU-Z / HWMonitor (CPUID)", @"^cpuz\d*", "CPUID|CPU-Z",
+                @"^(cpuz|HWMonitor|PerfMonitor|ArmouryCrate|AISuite|LightingService|NZXT ?CAM|iCUE|Corsair|MSI.?Center|DragonCenter|GCC|RGBFusion|AorusEngine|EasyTune)",
+                "CPU-Z|HWMonitor|CPUID|Armoury Crate|AI Suite|NZXT CAM|iCUE|MSI Center|Dragon Center|Gigabyte Control Center|RGB Fusion|AORUS|EasyTune"),
+            new MonitorTool("ASUS (Armoury Crate / AI Suite / Aura)", @"^(AsIO\d*|asusgio\d*|AsUpIO\d*|MsIo(32|64)?)", @"ASUSTeK|Asustek|MICSYS|AsIO|MsIo",
+                "^(ArmouryCrate|AsusCertService|LightingService|AISuite|AsusFanControlService|AuraService|ROGLiveService|Viper)",
+                "Armoury Crate|AI Suite|Aura|ASUS|Viper"),
             new MonitorTool("GPU-Z", "^gpu-?z", "GPU-Z", "^GPU-Z", "GPU-Z"),
             new MonitorTool("AIDA64", "^kerneld", "FinalWire|AIDA64", "^aida64", "AIDA64"),
             new MonitorTool("Core Temp", "^ALSysIO", "ALCPU|Core ?Temp", "^Core ?Temp", "Core ?Temp"),
@@ -430,7 +436,7 @@ namespace DbdAudit
             string t = "Driver de la herramienta de monitoreo " + m.Tool + " | " + FactsText(f);
             if (!string.IsNullOrEmpty(m.Evidence))
             {
-                t += " | Programa " + m.Evidence + ". Estas herramientas extraen su driver en Temp o junto al .exe al abrirse: es normal. Confirmar en pantalla.";
+                t += " | Programa " + m.Evidence + ". Ese programa carga este driver (a veces lo extrae en Temp o junto al .exe): es normal. Confirmar en pantalla.";
             }
             else
             {
@@ -438,6 +444,19 @@ namespace DbdAudit
             }
             if (!f.Exists) t += " El .sys ya no existe, no se pudo verificar su firma.";
             return t;
+        }
+
+        // Ejecutable en Temp/Descargas/USB que no es sospechoso: instalador temporal o firmado digitalmente.
+        // Devuelve el motivo (para un hallazgo INFO) o null si sigue siendo ADVERTENCIA.
+        private static string BenignLocationNote(string path, bool exists)
+        {
+            if (U.InstallerTempRx.IsMatch(path ?? "")) return "instalador/desinstalador temporal (NSIS / Inno Setup)";
+            if (exists)
+            {
+                string sig = Signature.Summary(path);
+                if (Signature.IsValid(sig)) return "firma digital " + sig;
+            }
+            return null;
         }
 
         private static readonly Regex UserPathEvent = U.R(@"\\(Temp|Downloads|Descargas|Public)\\|\\Users\\[^\\]+\\AppData\\");

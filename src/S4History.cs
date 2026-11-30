@@ -89,6 +89,10 @@ namespace DbdAudit
                     alerts++;
                     R.Finding(Level.Critico, "BAM/DAM", "Cheat ejecutado: " + U.Fmt(be.Time) + " | " + be.Path + tag);
                 }
+                else if (risk == "TOOL" && U.ReshadeOnly(be.Path))
+                {
+                    R.Finding(Level.Info, "BAM/DAM", "Rastro de ReShade (la decision sobre ReShade esta en la seccion 5): " + U.Fmt(be.Time) + " | " + be.Path + tag);
+                }
                 else if (risk == "TOOL")
                 {
                     alerts++;
@@ -96,13 +100,28 @@ namespace DbdAudit
                 }
                 else if (!be.Exists && isDrive && !BenignDeleted.IsMatch(be.Path))
                 {
-                    alerts++;
-                    R.Finding(Level.Advertencia, "BAM/DAM", "Ejecutado y BORRADO despues: " + U.Fmt(be.Time) + " | " + be.Path);
+                    if (U.ProgramFilesRx.IsMatch(be.Path))
+                    {
+                        R.Finding(Level.Info, "BAM/DAM", "Programa instalado que ya no existe (actualizacion o desinstalacion): " + U.Fmt(be.Time) + " | " + be.Path);
+                    }
+                    else
+                    {
+                        alerts++;
+                        R.Finding(Level.Advertencia, "BAM/DAM", "Ejecutado y BORRADO despues: " + U.Fmt(be.Time) + " | " + be.Path);
+                    }
                 }
                 else if (isDrive && (riskPath || U.RandomName(baseName)))
                 {
-                    alerts++;
-                    R.Finding(Level.Advertencia, "BAM/DAM", "Ejecutado desde Descargas/Temp/USB o con nombre aleatorio: " + U.Fmt(be.Time) + " | " + be.Path + tag);
+                    string benign = BenignLocationNote(be.Path, be.Exists);
+                    if (benign != null)
+                    {
+                        R.Finding(Level.Info, "BAM/DAM", "Ejecutado desde Descargas/Temp/USB, " + benign + ": " + U.Fmt(be.Time) + " | " + be.Path + tag);
+                    }
+                    else
+                    {
+                        alerts++;
+                        R.Finding(Level.Advertencia, "BAM/DAM", "Ejecutado desde Descargas/Temp/USB o con nombre aleatorio: " + U.Fmt(be.Time) + " | " + be.Path + tag);
+                    }
                 }
             }
             if (alerts == 0) R.Finding(Level.Ok, "BAM/DAM", "Sin ejecutables sospechosos ni borrados en BAM/DAM en la ventana.");
@@ -150,11 +169,25 @@ namespace DbdAudit
                     susp++;
                     R.Finding(Level.Critico, "UserAssist", U.Fmt(it.Key) + " (x" + it.Value.Key + ") | " + name);
                 }
+                else if (risk == "TOOL" && U.ReshadeOnly(name))
+                {
+                    R.Finding(Level.Info, "UserAssist", "Rastro de ReShade (la decision sobre ReShade esta en la seccion 5): " + U.Fmt(it.Key) + " | " + name);
+                }
                 else if (risk == "TOOL" || fromDlRx.IsMatch(name))
                 {
-                    susp++;
-                    string tag = DrivePath.IsMatch(name) && !U.IsFile(name) ? " [BORRADO]" : "";
-                    R.Finding(Level.Advertencia, "UserAssist", "Herramienta o ejecutable de Descargas/Temp abierto: " + U.Fmt(it.Key) + " | " + name + tag);
+                    string resolved = name.Replace(DownloadsGuid, TDownloads);
+                    bool exists = DrivePath.IsMatch(resolved) && U.IsFile(resolved);
+                    string benign = risk == null ? BenignLocationNote(resolved, exists) : null;
+                    string tag = DrivePath.IsMatch(resolved) && !exists ? " [BORRADO]" : "";
+                    if (benign != null)
+                    {
+                        R.Finding(Level.Info, "UserAssist", "Ejecutable de Descargas/Temp abierto, " + benign + ": " + U.Fmt(it.Key) + " | " + name);
+                    }
+                    else
+                    {
+                        susp++;
+                        R.Finding(Level.Advertencia, "UserAssist", "Herramienta o ejecutable de Descargas/Temp abierto: " + U.Fmt(it.Key) + " | " + name + tag);
+                    }
                 }
             }
             if (susp == 0) R.Finding(Level.Ok, "UserAssist", "Sin ejecutables sospechosos en UserAssist en la ventana.");
@@ -185,6 +218,10 @@ namespace DbdAudit
                 {
                     alerts++;
                     R.Finding(Level.Critico, "Prefetch", "Cheat ejecutado (Prefetch): " + exeName + " (ultima ejecucion: " + U.Fmt(pf.LastWriteTime) + ")");
+                }
+                else if (risk == "TOOL" && U.ReshadeOnly(exeName))
+                {
+                    R.Finding(Level.Info, "Prefetch", "Rastro de ReShade (la decision sobre ReShade esta en la seccion 5): " + exeName + " (ultima ejecucion: " + U.Fmt(pf.LastWriteTime) + ")");
                 }
                 else if (risk == "TOOL" || U.RandomName(U.LeafNoExt(exeName)))
                 {
@@ -235,15 +272,19 @@ namespace DbdAudit
             foreach (string root in new[] { TAppData, TLocal }.Where(r => !string.IsNullOrEmpty(r) && U.IsDir(r)).Distinct(StringComparer.OrdinalIgnoreCase))
                 foreach (string e in U.Entries(root)) test(e);
 
-            if (hits.Count > 0)
+            int alerts = 0;
+            foreach (KeyValuePair<string, KeyValuePair<DateTime, string>> h in hits.OrderByDescending(x => x.Value.Key).Take(20))
             {
-                foreach (KeyValuePair<string, KeyValuePair<DateTime, string>> h in hits.OrderByDescending(x => x.Value.Key).Take(20))
-                    R.Finding(h.Value.Value == "CHEAT" ? Level.Critico : Level.Advertencia, "Artefactos", "Archivo/carpeta reciente con nombre de cheat/herramienta: " + h.Key + " (Mod: " + U.Fmt(h.Value.Key) + ")");
+                if (h.Value.Value == "TOOL" && U.ReshadeOnly(U.Leaf(h.Key)))
+                {
+                    R.Finding(Level.Info, "Artefactos", "Rastro de ReShade (la decision sobre ReShade esta en la seccion 5): " + h.Key + " (Mod: " + U.Fmt(h.Value.Key) + ")");
+                    continue;
+                }
+                alerts++;
+                R.Finding(h.Value.Value == "CHEAT" ? Level.Critico : Level.Advertencia, "Artefactos", "Archivo/carpeta reciente con nombre de cheat/herramienta: " + h.Key + " (Mod: " + U.Fmt(h.Value.Key) + ")");
             }
-            else
-            {
+            if (alerts == 0)
                 R.Finding(Level.Ok, "Artefactos", "Sin archivos/carpetas recientes con nombres de cheats o herramientas en Temp, AppData ni Descargas.");
-            }
         }
 
         // 4E. Memorias USB conectadas ahora
@@ -292,18 +333,20 @@ namespace DbdAudit
                     if (v.Key.EndsWith(".FriendlyAppName", StringComparison.OrdinalIgnoreCase) && val != "") rec[1] = val;
                 }
             }
-            if (map.Count > 0)
+            int alerts = 0;
+            foreach (string k in order.Take(15))
             {
-                foreach (string k in order.Take(15))
+                string[] rec = map[k];
+                string text = rec[0] + (rec[1] != "" ? " -> " + rec[1] : "");
+                if (rec[2] == "TOOL" && U.ReshadeOnly(rec[0] + " " + rec[1]))
                 {
-                    string[] rec = map[k];
-                    R.Finding(rec[2] == "CHEAT" ? Level.Critico : Level.Advertencia, "MuiCache", "Ejecutable abierto alguna vez (sin fecha): " + rec[0] + (rec[1] != "" ? " -> " + rec[1] : ""));
+                    R.Finding(Level.Info, "MuiCache", "Rastro de ReShade (la decision sobre ReShade esta en la seccion 5): " + text);
+                    continue;
                 }
+                alerts++;
+                R.Finding(rec[2] == "CHEAT" ? Level.Critico : Level.Advertencia, "MuiCache", "Ejecutable abierto alguna vez (sin fecha): " + text);
             }
-            else
-            {
-                R.Finding(Level.Ok, "MuiCache", "MuiCache sin rastros de cheats, proxies ni macros.");
-            }
+            if (alerts == 0) R.Finding(Level.Ok, "MuiCache", "MuiCache sin rastros de cheats, proxies ni macros.");
         }
 
         // 4G. Papelera de reciclaje: metadatos $I de todas las unidades fijas
@@ -351,15 +394,19 @@ namespace DbdAudit
                     catch { }
                 }
             }
-            if (del.Count > 0)
+            int alerts = 0;
+            foreach (KeyValuePair<DateTime, KeyValuePair<string, string>> x in del.OrderByDescending(x => x.Key).Take(12))
             {
-                foreach (KeyValuePair<DateTime, KeyValuePair<string, string>> x in del.OrderByDescending(x => x.Key).Take(12))
-                    R.Finding(x.Value.Value == "CHEAT" ? Level.Critico : Level.Advertencia, "Papelera", "Borrado en la ventana (" + U.FmtM(x.Key) + "): " + x.Value.Key);
+                if (x.Value.Value == "TOOL" && U.ReshadeOnly(U.Leaf(x.Value.Key)))
+                {
+                    R.Finding(Level.Info, "Papelera", "Rastro de ReShade borrado (" + U.FmtM(x.Key) + "): " + x.Value.Key);
+                    continue;
+                }
+                alerts++;
+                R.Finding(x.Value.Value == "CHEAT" ? Level.Critico : Level.Advertencia, "Papelera", "Borrado en la ventana (" + U.FmtM(x.Key) + "): " + x.Value.Key);
             }
-            else
-            {
+            if (alerts == 0)
                 R.Finding(Level.Ok, "Papelera", "Sin ejecutables, DLL, PAK, macros ni .ini de DBD enviados a la Papelera en la ventana.");
-            }
         }
     }
 }
